@@ -20,9 +20,11 @@ its own, and it can't tell whether a target applied a plugin at all.
 
 This pitch proposes two small additions to the PackagePlugin API:
 
-1. **Published metadata:** a build command can mark some of its outputs as metadata of its target.
-   A plugin running for a dependent target, or later on the same target, can find that metadata and
-   pass it as an input to its own build commands, which orders the work correctly.
+1. **Published metadata:** a build command can mark some of its outputs as metadata of its target,
+   each labelled with a schema that identifies its format. Another plugin, on a dependent target or
+   on the same one, looks the metadata up by schema and passes it as an input to its own build
+   commands. SwiftPM resolves the lookup after every plugin has planned, so the work is ordered
+   correctly whatever order the plugins are listed in.
 2. **Applied-plugin introspection:** a plugin can see which plugins each target in its dependency
    closure applies.
 
@@ -166,8 +168,8 @@ generated code, far from the cause.
 ### Published metadata
 
 A build command can mark some of its declared outputs as **published metadata** of the target it
-runs for. Each item has a name chosen by the publishing plugin and is namespaced by that plugin's
-identity, so two plugins can't collide.
+runs for. Each item is labelled with a **schema**: an identifier for the format of the file, chosen
+by whoever defines that format, not by the plugin that happens to write it.
 
 ```swift
 // In the library's plugin.
@@ -179,44 +181,75 @@ return [
         arguments: [...],
         inputFiles: sources,
         outputFiles: [generatedSwift, surface],
-        publishing: [.init(name: "composition-surface", file: surface)]
+        publishing: [.init(schema: "io.github.swift-wire.composition-surface/1", file: surface)]
     )
 ]
 ```
 
-A plugin running for a dependent target asks for it:
+A consumer looks metadata up by schema and by where to look, never by the producer's identity or by
+a path:
 
 ```swift
 // In the executable's plugin.
-let surfaces = target.recursiveTargetDependencies.compactMap { dependency in
-    dependency.publishedMetadata(named: "composition-surface", from: .plugin("WireBuildPlugin", package: "swift-wire"))
-}
+let surfaces = try context.publishedMetadata(
+    schema: "io.github.swift-wire.composition-surface/1",
+    in: .dependencies(of: target)          // or .target(target) for the same target
+)
 return [
     .buildCommand(
         displayName: "Composing \(target.name)",
         executable: ...,
-        arguments: surfaces.map(\.url.path),
-        inputFiles: sources + surfaces.map(\.url),   // declaring them orders this command after their producers
+        arguments: ["--surfaces", surfaces.index.path],
+        inputFiles: sources + [surfaces.index],
         outputFiles: [composed]
     )
 ]
 ```
 
+`surfaces.index` is a file whose path is known when the plugin plans, before anything else has been
+planned or built. SwiftPM writes it once every plugin in the build has planned. It lists each
+matching item: the target that published it, the plugin that produced it, and the path of the
+metadata file. Declaring the index as an input makes the consuming command depend on every listed
+producer's command.
+
+**Why schemas rather than producer identity:**
+
+- **A consumer depends on a format, not on a package.** The generated-names case shows why this
+  matters. A plugin reading swift-openapi-generator's name map wants the map, whoever wrote it. With
+  schemas, a fork of the generator, or a different generator that adopts the same format, works
+  unchanged. Under producer identity, a fork with a different package identity would publish
+  nothing the consumer can find.
+- **Shared conventions come for free.** Several plugins can publish under one schema, and a
+  consumer gets all of them. That's the normal case for composition, where every library in the
+  closure publishes the same kind of surface.
+- **Versions are in the identifier.** A schema identifier carries its major version
+  (`…/1`, `…/2`). A producer can publish both during a transition, and a consumer asks for the
+  versions it understands. SwiftPM only matches identifiers as strings and never interprets the
+  files, so it doesn't need a versioning model of its own.
+- **Collisions are avoided by convention.** Reverse-DNS identifiers, as Uniform Type Identifiers
+  use, give each format's owner a namespace without a central registry.
+
 Properties the design should have:
 
-- **Paths at plan time, contents at build time.** `createBuildCommands` runs before anything is
-  built, so the plugin gets a URL for the metadata, not its contents. The consuming tool reads it.
-  Declaring it as an input is what orders the build and triggers rebuilds when it changes.
-- **Ordinary build outputs.** Metadata is tracked by content like any other output. Editing a
-  library rebuilds its metadata, and consumers rebuild only if the metadata actually changed.
+- **Planning doesn't depend on order.** The consumer gets the index path straight away, and SwiftPM
+  fills the index in after all plugins have planned. The order of the `plugins:` array therefore
+  doesn't matter, the same as today. Making a plugin see only metadata from plugins listed before
+  it would be simpler. But it would give the array a meaning it has never had, and listing the
+  plugins the wrong way round would fail as "no such metadata", which wouldn't explain itself.
+- **Cycles are reported by SwiftPM.** If two plugins consume each other's schemas on the same
+  target, or a cycle runs through several targets, SwiftPM reports it and names both plugins and
+  both schemas. It shouldn't show up as a build-graph error in generated paths.
+- **Zero, one or many matches.** The index can be empty, and a consumer decides what that means.
+  Composition expects many publishers across the closure. A consumer of one generator's name map
+  on its own target might treat more than one as an error.
+- **Contents at build time.** The index and the files it lists exist only once the producers have
+  run, so the consuming tool reads them, not the plugin. Metadata is tracked by content like any
+  other output. Editing a library rebuilds its metadata, and consumers rebuild only if the metadata
+  actually changed.
 - **Same behaviour everywhere.** The same answers under `swiftbuild`, `native`, Xcode's plugin host
   and SourceKit-LSP's build. That fixes today's problem of guessed paths behaving differently.
-- **Visible on the same target too.** A plugin listed later on the same target can find metadata
-  published by an earlier one, with the same input-declaration rule deciding the order. Within one
-  target, ordering by declared input already works today. What's missing is a supported way to
-  learn the path.
 - **No new powers.** A plugin still writes only into its own work directory. The one requirement is
-  that a consuming command's sandbox can read metadata published by its dependencies.
+  that a consuming command's sandbox can read the index and the files it lists.
 
 ### Applied-plugin introspection
 
@@ -234,6 +267,11 @@ consuming plugin can tell these cases apart and report each one by name:
   but doesn't apply `WireBuildPlugin`."
 - **Applies the plugin but published nothing:** the library has nothing to contribute, which is
   fine.
+- **Applies the producer, but nothing publishes a version the consumer reads:** the producer is
+  older or newer than the consumer supports. "`OpenAPIGenerator` is applied to `OrdersAPI` but
+  publishes no `…name-map/1`. It may predate name maps, or publish only a later version." A
+  consumer moving off copied logic can use this to fall back to its copy only while producers catch
+  up, and to say why.
 
 It's useful even without published metadata. Generators today work out whether a target is "aware"
 of them from indirect signals, such as depending on a particular library product.
@@ -243,8 +281,9 @@ of them from indirect signals, such as depending on a particular library product
 With both additions, the example from *Motivation* becomes a few lines of logic in the app's
 generator:
 
-- Each participating target publishes `package-wiring: store`.
-- The aggregator publishes `package-aggregator: store`.
+- Each participating target publishes a file naming its package (`store`) under a
+  `…package-wiring/1` schema.
+- The aggregator publishes its package under a `…package-aggregator/1` schema.
 - The app's tool collects both sets over its dependency closure, and reports every package that has
   a participant but no aggregator.
 
@@ -258,9 +297,9 @@ that makes it.
   closure. With direct-only visibility, every intermediate target would have to apply a plugin just
   to re-publish its dependencies' metadata. We lean towards making metadata visible to any target
   whose plugin can already enumerate the producer.
-- **Format: opaque files or structured values?** Files are the most general option, and a generator
-  that needs structure can choose its own encoding. A small key–value form, similar to Cargo's, would
-  be simpler to use and would allow *plan-time* use. See the next question.
+- **Format: opaque files or structured values?** Files labelled with a schema are the most general
+  option, and each format's owner chooses its encoding. A small key–value form, similar to Cargo's,
+  would be simpler to use and would allow *plan-time* use. See the next question.
 - **Is there a plan-time variant?** Build-time metadata can't change which commands a plugin creates.
   A tool can always produce an empty output, which covers most cases. Facts that are known
   statically, such as a value written in the manifest, might be worth offering at plan time, maybe
@@ -268,12 +307,14 @@ that makes it.
   configuration today.
 - **Binary targets.** An artifact bundle could carry published metadata next to its binaries. That
   would give binary-only libraries the same support, which re-deriving from source never can.
-- **Namespacing and stability.** Namespacing by the publishing plugin's identity prevents
-  collisions. It also ties a consumer to a particular producer, which is what the generated-names
-  case wants: the consumer is asking that specific generator what it produced. Once a widely used
-  generator publishes metadata, its format becomes public API of that generator, versioned with it.
-  Should SwiftPM give the format a version field? Should one plugin be able to publish under a name
-  another plugin defines, as a shared convention?
+- **Schema identifiers.** Is a reverse-DNS convention enough, or should SwiftPM validate the
+  identifier's shape? Should a consumer be able to ask which plugin published an item, for
+  diagnostics only, or is the index's producer column enough? Could a schema identifier optionally
+  point to a machine-readable description of the format, so tools could validate metadata? That
+  would be a future direction; SwiftPM itself would still treat files as opaque.
+- **Stability.** Once a widely used generator publishes a schema, that schema is public API of the
+  generator, and it outlives any one release. Is that a commitment generator maintainers would
+  make? Their answer probably decides whether the generated-names case is practical.
 - **Xcode projects.** For it to work the same everywhere, `XcodeProjectPlugin` would need the same
   API. Separately, in our spikes `XcodeTarget.dependencies` came back empty for a real
   target-to-target dependency, and a dependency package's plugin reported `origin == .root` inside
