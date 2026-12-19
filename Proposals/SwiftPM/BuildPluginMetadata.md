@@ -1,25 +1,28 @@
-# [Pitch] Metadata that build plugins publish to their dependents
+# [Pitch] Metadata that build plugins publish to other plugins
 
 > **Status:** draft of a pitch for the Swift Forums (*Development → Package Manager*), not yet
 > posted. Kept here so it can be revised before posting. It comes out of the design work in
 > swift-wire's module-scoped bindings proposal ([#514](https://github.com/swift-wire/swift-wire/pull/514)),
-> whose spikes supply the measurements below. Everything under *The problem today* was observed on
-> Swift 6.4.1 under both the `swiftbuild` and `native` build systems unless it says otherwise. The
+> whose spikes supply the build-system measurements below, observed on Swift 6.4.1 under both the
+> `swiftbuild` and `native` build systems unless it says otherwise. The generated-names case and
+> its line counts come from [wire-open-api](https://github.com/swift-wire/wire-open-api)'s
+> `WireOpenAPINaming` and `NamingGoldenTool`. The
 > design under *Possible solutions* is a sketch for discussion, not a settled API.
 
 ## Introduction
 
 A build tool plugin generates code for one target. Some generators need to know what other targets
 in the build contain: which ones carry an API document, which registrations they make, which types
-they expect someone else to construct. Today a plugin can read another target's **sources**. It
-can't read what that target's **plugin produced**, and it can't tell whether that target applied a
-plugin at all.
+they expect someone else to construct. Others generate code against symbols another plugin
+emitted, and need to know what that plugin actually named them. Today a plugin can read another
+target's **sources**. It can't read what another **plugin produced**, whether on that target or
+its own, and it can't tell whether a target applied a plugin at all.
 
 This pitch proposes two small additions to the PackagePlugin API:
 
 1. **Published metadata:** a build command can mark some of its outputs as metadata of its target.
-   A plugin running for a dependent target can find that metadata and pass it as an input to its own
-   build commands, which orders the work correctly.
+   A plugin running for a dependent target, or later on the same target, can find that metadata and
+   pass it as an input to its own build commands, which orders the work correctly.
 2. **Applied-plugin introspection:** a plugin can see which plugins each target in its dependency
    closure applies.
 
@@ -45,7 +48,8 @@ catalogues. Others need a view of the program as a whole:
   once.
 
 In every one of these cases, the library's plugin knows something the root's plugin needs, and there
-is no supported way to pass it on.
+is no supported way to pass it on. The same gap appears between two unrelated plugins; see *Plugins
+that build on another plugin's output* below.
 
 ### A specific case: making sure package-level wiring is included
 
@@ -65,9 +69,54 @@ generated code for exactly that. If that target could publish one fact, "I take 
 wiring for `store`", the app's plugin could find the claim and check that a matching aggregator is
 present.
 
+### Plugins that build on another plugin's output
+
+The second family of cases doesn't involve composing a program. One plugin generates code that
+refers to symbols another plugin generated, and it needs to know what that plugin actually named
+them.
+
+wire-open-api is an example. swift-openapi-generator turns an OpenAPI document into Swift types,
+and wire-open-api's plugin generates the glue that adapts hand-written handlers to those types. To
+emit `Operations.GetTask.Input`, `input.path.userId` or an `Output` case such as `.created`, it has
+to know exactly what names the OpenAPI generator gave to each operationId, parameter and status
+code. Those names come from a transform inside the generator's internal `_OpenAPIGeneratorCore`
+module. The generator's public `NamingStrategy` is only a two-case enum that says which strategy to
+use; it carries none of the behaviour.
+
+So wire-open-api keeps a **transcription** of two internal parts of the generator:
+
+- `SafeNameGenerator` and `HTTPStatusCodes`, about 390 lines, copied line by line so that a future
+  upstream diff stays readable.
+- A tool of about 360 lines that runs the real generator over a corpus document, extracts the names
+  it produced, and diffs them against a golden table in CI.
+- A specification of the naming rules, since the copy now needs one of its own.
+
+None of this checks anything about wire-open-api itself. It exists only to predict another tool's
+output. When the prediction is wrong, the symptom is "cannot find type `Operations.Foo`" inside
+generated code, and it appears when the generator changes, not when wire-open-api does. The
+generator's configuration also affects the names (its naming strategy, and name overrides), so the
+consuming plugin has to find and parse the producer's configuration file as well.
+
+The generator already knows the answer: it just produced those names. If it could publish a name
+map (operationId to Swift names, response to `Output` case, response to `Headers` type), every
+plugin building on its output would read the names instead of re-deriving them. That would replace
+about 750 lines of copied logic and test machinery with one file read. It also gets
+configuration-dependent naming right for free, because the map records what was actually generated.
+
+This case has two features the composition case doesn't:
+
+- **The producer is someone else's plugin.** Published metadata only helps here if producers adopt
+  it. That makes the case for a supported, documented mechanism that a widely used generator would
+  be willing to commit to, rather than a convention between plugins from one author.
+- **Producer and consumer may run on the same target.** The two plugins sometimes run on the same
+  target and sometimes on different ones. In the multi-module layout, the OpenAPI generator runs on
+  the target that owns the document, and the consuming plugin runs on a target that depends on it.
+  In a single-module app, both plugins run on the same target. Metadata should be visible in both
+  arrangements.
+
 ## The problem today
 
-There are four existing ways to move information between targets' plugins. Each has a cost that
+There are five existing ways to move information between plugins. Each has a cost that
 grows with the size of the program.
 
 **1. Read the other target's plugin outputs.** There is no API for this.
@@ -100,6 +149,12 @@ view that each target's plugin reads. We spiked this, and it fails quietly in co
 - A stale view was caught only by a build command that declared the sources as inputs. A plan-time
   diagnostic caught it under `swiftbuild` but not under `native`.
 - SourceKit-LSP reported a missing view only in its log.
+
+**5. Transcribe the producer's logic.** When the facts belong to another project's plugin, as with
+generated names, the consumer copies the producer's internal code and pins it to the producer's
+real behaviour with golden tests. This is re-deriving from source with a worse failure mode: the
+copy breaks when someone else ships a release, and the consumer has to track the producer's
+configuration format as well as its algorithm.
 
 **And separately: did that target apply a plugin?** A plugin can't ask. A generator that expects
 each participating library to run its plugin can't tell "this library has nothing to publish" from
@@ -156,6 +211,10 @@ Properties the design should have:
   library rebuilds its metadata, and consumers rebuild only if the metadata actually changed.
 - **Same behaviour everywhere.** The same answers under `swiftbuild`, `native`, Xcode's plugin host
   and SourceKit-LSP's build. That fixes today's problem of guessed paths behaving differently.
+- **Visible on the same target too.** A plugin listed later on the same target can find metadata
+  published by an earlier one, with the same input-declaration rule deciding the order. Within one
+  target, ordering by declared input already works today. What's missing is a supported way to
+  learn the path.
 - **No new powers.** A plugin still writes only into its own work directory. The one requirement is
   that a consuming command's sandbox can read metadata published by its dependencies.
 
@@ -209,8 +268,11 @@ that makes it.
   configuration today.
 - **Binary targets.** An artifact bundle could carry published metadata next to its binaries. That
   would give binary-only libraries the same support, which re-deriving from source never can.
-- **Namespacing.** Namespacing by the publishing plugin's identity prevents collisions, but it ties
-  a consumer to a particular producer plugin. Should one plugin be able to publish under a name that
+- **Namespacing and stability.** Namespacing by the publishing plugin's identity prevents
+  collisions. It also ties a consumer to a particular producer, which is what the generated-names
+  case wants: the consumer is asking that specific generator what it produced. Once a widely used
+  generator publishes metadata, its format becomes public API of that generator, versioned with it.
+  Should SwiftPM give the format a version field? Should one plugin be able to publish under a name
   another plugin defines, as a shared convention?
 - **Xcode projects.** For it to work the same everywhere, `XcodeProjectPlugin` would need the same
   API. Separately, in our spikes `XcodeTarget.dependencies` came back empty for a real
@@ -227,6 +289,13 @@ that makes it.
   builds cacheable and predictable. Specialising a dependency for each consumer would break that.
   The pattern this pitch supports is generating code where it belongs and composing at the root.
   Dagger's factories work the same way in Java.
+- **The producer exposes its logic as a public library.** For generated names, swift-openapi-generator
+  could make its naming transform public API, and consumers would link it instead of copying it.
+  That removes the transcription, but every producer would have to stabilise its internals as a
+  library. Consumers would still re-run the logic rather than learn its result, so they would
+  still need to find and parse the producer's configuration to get the same answer. Metadata
+  reports what was actually generated, configuration included, and leaves the producer free to
+  change how it got there.
 - **Apply a plugin automatically to dependents.** Depending on a library product would also apply
   its plugin. It saves a manifest line but hides part of the build. Applied-plugin introspection
   turns the forgotten plugin into a clear error instead.
