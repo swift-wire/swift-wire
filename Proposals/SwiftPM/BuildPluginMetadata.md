@@ -369,11 +369,15 @@ that makes it.
   routes. It doesn't cover composition, where the facts are the result of analysing each library,
   not a function anyone could link. Even for names, it requires every producer to stabilise its
   internals, and it leaves consumers parsing producers' configuration.
-- **Keep plugins isolated from each other.** Roslyn chose this for .NET source generators: within
-  one compilation, a generator can't see another's output, for determinism and performance. The
-  best-known cost is `System.Text.Json`'s generator being unable to see properties another
-  generator adds. The workarounds are merging generators, splitting projects, or generating code
-  against predicted names, which is the transcription problem above. SwiftPM can afford to let
+- **Keep plugins isolated from each other.** Roslyn chose this for .NET source generators. Its
+  cookbook says generators "run *un-ordered*, each generator will see the same input compilation,
+  with no access to files created by other source generators." The cost shows up in the .NET
+  Community Toolkit's MVVM generator. Its diagnostic MVVMTK0042 recommends declaring
+  `[ObservableProperty]` members as partial properties in the author's own source instead of
+  generating them from fields, because that "allows other generators and analyzers to correctly see
+  the generated property as well". The workaround for isolation is to move the declaration out of
+  generated code. The other workarounds are merging generators, splitting projects, or generating
+  code against predicted names, which is the transcription problem above. SwiftPM can afford to let
   plugins build on each other where Roslyn couldn't. Plugins run as separate build commands, not
   inside the compiler. The index keeps plugin order irrelevant, so the result is deterministic.
   Cycles are reported rather than prevented by construction. And consumption is opt-in and
@@ -419,8 +423,8 @@ fresh survey. Corrections are welcome.
 | Rollup, Vite | Module `meta` | Producer, by convention | Whole program | Yes | Yes |
 | **This pitch** | Files, found through an index | Format (schema) | Whole closure, or same target | No (open question) | Yes, and a missing one is detectable |
 
-- **Cargo:** a build script with `links` emits `cargo::metadata=KEY=VALUE` (formerly
-  `cargo:KEY=VALUE`). The values reach the build scripts of direct dependents as
+- **Cargo:** a build script with `links` emits `cargo::metadata=KEY=VALUE` (the `cargo::` form
+  needs Rust 1.77; older scripts write `cargo:KEY=VALUE`). The values reach the build scripts of direct dependents as
   `DEP_<LINKS>_<KEY>` environment variables. That's enough to say where a native library is, but
   not enough for whole-program generation. For cross-crate registration, Rust usually skips the
   build step and discovers at run time (`inventory`, `linkme`).
@@ -434,8 +438,11 @@ fresh survey. Corrections are welcome.
   requests an artifact by attribute, and resolution picks the matching variant. Attributes can
   declare compatibility and tie-breaking rules, which is the general form of this pitch's
   versioned schema identifiers.
-- **Hilt and Roslyn:** both pass information as compiled code. Hilt writes marker classes into a
-  well-known package (`hilt_aggregated_deps`) for the app's processor to find on the classpath.
+- **Hilt and Roslyn:** both pass information as compiled code. Hilt's design overview says each
+  `@InstallIn` module or entry point "generates a small metadata class in a defined package", which
+  is "inspected when processing `@HiltAndroidApp`". The generator finds them in the transitive
+  classpath. The package is `hilt_aggregated_deps` in Dagger's source; the documentation doesn't
+  name it.
   Roslyn generators read attributes on referenced assemblies. Both depend on a generator being able
   to inspect compiled dependencies, which Swift build plugins can't.
 - **Go:** `go generate` isn't part of the build. Generated code is committed, and Google's Wire, a
