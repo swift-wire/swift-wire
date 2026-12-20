@@ -53,6 +53,12 @@ In every one of these cases, the library's plugin knows something the root's plu
 is no supported way to pass it on. The same gap appears between two unrelated plugins; see *Plugins
 that build on another plugin's output* below.
 
+Other ecosystems show where libraries end up without a build-time channel. Rust's `inventory` and
+`linkme` crates collect registrations in linker sections and discover them when the program runs.
+That works, but every check a build-time generator could have made (a missing service, a
+duplicate, a cycle) turns into a run-time failure, or into no failure at all. Swift libraries that
+need whole-program registration face the same pressure today.
+
 ### A specific case: making sure package-level wiring is included
 
 Here is one case in detail, because it shows that just reading sources isn't enough.
@@ -99,11 +105,30 @@ generated code, and it appears when the generator changes, not when wire-open-ap
 generator's configuration also affects the names (its naming strategy, and name overrides), so the
 consuming plugin has to find and parse the producer's configuration file as well.
 
-The generator already knows the answer: it just produced those names. If it could publish a name
-map (operationId to Swift names, response to `Output` case, response to `Headers` type), every
-plugin building on its output would read the names instead of re-deriving them. That would replace
-about 750 lines of copied logic and test machinery with one file read. It also gets
-configuration-dependent naming right for free, because the map records what was actually generated.
+There are two ways to remove the copy. Other ecosystems use both, and they suit different
+producers:
+
+- **The producer publishes its naming as a library.** This is the established answer where it has
+  been solved. `protoc-gen-go-grpc` refers to types `protoc-gen-go` generates, and neither reads the
+  other's output: both link `protogen`, which computes Go names from a proto descriptor. GraphQL
+  Code Generator's plugins share a naming function in the same way. It works best when everything
+  that affects naming is in the shared input. A proto file's `go_package` option sits in the
+  `.proto` file itself, which every plugin receives already parsed. For swift-openapi-generator,
+  some of the naming inputs live in the generator's own configuration file (the naming strategy and
+  name overrides), so a consumer of a naming library still has to find and parse that file. The
+  producer also has to commit to its naming internals as public API. **This route needs no SwiftPM
+  change**, and for wire-open-api it is worth pursuing with the generator's maintainers whatever
+  happens to this pitch.
+- **The producer publishes what it generated.** The generator already knows the answer, because it
+  just produced the names. If it could publish a name map (operationId to Swift names, response to
+  `Output` case, response to `Headers` type), every plugin building on its output would read the
+  names instead of re-deriving them. The map records the result, configuration included, and
+  freezes only its own format, not the algorithm behind it. This is the route that needs SwiftPM's
+  help, and it's the one this pitch is about.
+
+Either route would replace about 750 lines of copied logic and test machinery. This pitch doesn't
+claim metadata is always the better of the two. It claims SwiftPM should make the second route
+possible, because for some producers it's the only one that doesn't freeze their internals.
 
 This case has two features the composition case doesn't:
 
@@ -297,14 +322,23 @@ that makes it.
   closure. With direct-only visibility, every intermediate target would have to apply a plugin just
   to re-publish its dependencies' metadata. We lean towards making metadata visible to any target
   whose plugin can already enumerate the producer.
+- **Index size in large graphs.** An index that lists the whole closure for every consumer grows
+  quadratically across a graph in which many targets consume. Bazel's depsets exist to avoid
+  exactly that, by sharing transitive sets rather than flattening them per consumer. At the size of
+  typical SwiftPM graphs this probably doesn't matter, but the index format shouldn't rule out
+  sharing later.
 - **Format: opaque files or structured values?** Files labelled with a schema are the most general
   option, and each format's owner chooses its encoding. A small key–value form, similar to Cargo's,
   would be simpler to use and would allow *plan-time* use. See the next question.
 - **Is there a plan-time variant?** Build-time metadata can't change which commands a plugin creates.
-  A tool can always produce an empty output, which covers most cases. Facts that are known
-  statically, such as a value written in the manifest, might be worth offering at plan time, maybe
-  alongside build plugin settings in the manifest. That is a separate gap: build plugins take no
-  configuration today.
+  A tool can always produce an empty output, which covers most cases. But this is where the design
+  is weakest next to other systems. Bazel providers are available at analysis time, Gradle resolves
+  variants at configuration time, and Cargo's metadata reaches dependents before they build. In all
+  three, a consumer can decide what to do based on what its dependencies report. A small structured
+  plan-time form, in the spirit of providers, looks like the natural follow-on. It would be limited
+  to facts known when the producer plans, such as values from its configuration or from manifest
+  settings. That ties it to a separate gap: build plugins take no configuration today. We'd rather
+  design the build-time form so this can be added later than leave it out of the discussion.
 - **Binary targets.** An artifact bundle could carry published metadata next to its binaries. That
   would give binary-only libraries the same support, which re-deriving from source never can.
 - **Schema identifiers.** Is a reverse-DNS convention enough, or should SwiftPM validate the
@@ -330,13 +364,36 @@ that makes it.
   builds cacheable and predictable. Specialising a dependency for each consumer would break that.
   The pattern this pitch supports is generating code where it belongs and composing at the root.
   Dagger's factories work the same way in Java.
-- **The producer exposes its logic as a public library.** For generated names, swift-openapi-generator
-  could make its naming transform public API, and consumers would link it instead of copying it.
-  That removes the transcription, but every producer would have to stabilise its internals as a
-  library. Consumers would still re-run the logic rather than learn its result, so they would
-  still need to find and parse the producer's configuration to get the same answer. Metadata
-  reports what was actually generated, configuration included, and leaves the producer free to
-  change how it got there.
+- **Only producer-supplied libraries, no SwiftPM change.** For generated names, this is a real
+  alternative, and *Plugins that build on another plugin's output* describes it as one of two
+  routes. It doesn't cover composition, where the facts are the result of analysing each library,
+  not a function anyone could link. Even for names, it requires every producer to stabilise its
+  internals, and it leaves consumers parsing producers' configuration.
+- **Keep plugins isolated from each other.** Roslyn chose this for .NET source generators: within
+  one compilation, a generator can't see another's output, for determinism and performance. The
+  best-known cost is `System.Text.Json`'s generator being unable to see properties another
+  generator adds. The workarounds are merging generators, splitting projects, or generating code
+  against predicted names, which is the transcription problem above. SwiftPM can afford to let
+  plugins build on each other where Roslyn couldn't. Plugins run as separate build commands, not
+  inside the compiler. The index keeps plugin order irrelevant, so the result is deterministic.
+  Cycles are reported rather than prevented by construction. And consumption is opt-in and
+  declared, so a plugin that reads nothing pays nothing.
+- **Let build plugins read a dependency's compiled interface.** This is how the JVM and .NET pass
+  information between modules. Hilt's processor in each module writes marker classes into a
+  well-known package, and the app's processor scans the classpath for them. Roslyn generators read
+  attributes on referenced assemblies. The Swift equivalent would let a build plugin request a
+  dependency's symbol graph, as command plugins already can through `packageManager.getSymbolGraph`.
+  It's worth having for some cases, but it doesn't replace metadata. It only sees public and SPI
+  declarations. It can't carry facts that aren't declarations, like a name map or a configuration
+  value. And it requires the dependency to be compiled first, so it can't work between plugins on
+  the same target.
+- **Let a consumer analyse its dependencies itself, as Bazel's aspects do.** An aspect runs a
+  consumer's analysis over dependencies that never opted in, cached once per target. It removes the
+  "forgot to apply the plugin" problem entirely. SwiftPM's re-deriving from source is an informal
+  version of this, except that it isn't cached per target, so every consumer repeats the work. A
+  real aspect mechanism would be a much larger change to SwiftPM than this pitch. Applied-plugin
+  introspection is the modest alternative: it doesn't remove the opt-in, it makes a missing one
+  diagnosable.
 - **Apply a plugin automatically to dependents.** Depending on a library product would also apply
   its plugin. It saves a manifest line but hides part of the build. Applied-plugin introspection
   turns the forgotten plugin into a clear error instead.
@@ -346,10 +403,78 @@ that makes it.
 
 ## Prior art
 
-- **Cargo:** build scripts with `links` emit `cargo:KEY=VALUE` lines, which reach the build scripts
-  of direct dependents as `DEP_<LINKS>_<KEY>` environment variables. This is the closest precedent,
-  limited to direct dependents and string values.
-- **Bazel:** providers let a rule return structured information that rules depending on it consume.
-  It's the general form of this idea.
-- **Gradle:** variant attributes and outgoing artifacts let a project publish typed artifacts that
-  consumers select by attribute.
+These are summaries of how each system works, written from the authors' understanding rather than a
+fresh survey. Corrections are welcome.
+
+### Passing information between targets
+
+| | How data is passed | Keyed by | Reach | Plan time? | Producer must opt in? |
+|---|---|---|---|---|---|
+| Cargo | String key–value pairs | Producer (`links`) | Direct dependents | Yes | Yes |
+| Bazel | Typed providers, plus files | Format (provider symbol) | Whole closure (depsets) | Yes | No, with aspects |
+| Gradle | Artifacts with attributes | Format (attributes, with matching rules) | Resolved graph | Yes | Yes |
+| Hilt, Roslyn | Compiled marker code or attributes | Package or attribute convention | Whole classpath or references | Yes | Yes |
+| Rust `inventory`, `linkme` | Linker sections | Type | Whole program | No: run time | Yes |
+| Go | Generated code committed | n/a | n/a | n/a | n/a |
+| Rollup, Vite | Module `meta` | Producer, by convention | Whole program | Yes | Yes |
+| **This pitch** | Files, found through an index | Format (schema) | Whole closure, or same target | No (open question) | Yes, and a missing one is detectable |
+
+- **Cargo:** a build script with `links` emits `cargo::metadata=KEY=VALUE` (formerly
+  `cargo:KEY=VALUE`). The values reach the build scripts of direct dependents as
+  `DEP_<LINKS>_<KEY>` environment variables. That's enough to say where a native library is, but
+  not enough for whole-program generation. For cross-crate registration, Rust usually skips the
+  build step and discovers at run time (`inventory`, `linkme`).
+- **Bazel:** providers are typed values a rule returns to the rules that depend on it, identified by
+  the symbol that declares them rather than by the rule that returns them. Many rules return
+  `CcInfo`. That is the model this pitch's schemas follow, with real types. Depsets carry
+  transitive data without flattening it for every consumer. Providers exist at analysis time, so a
+  consumer can choose its actions based on them. Aspects let a consumer analyse dependencies that
+  never opted in.
+- **Gradle:** a project publishes variants of its outputs, tagged with attributes. A consumer
+  requests an artifact by attribute, and resolution picks the matching variant. Attributes can
+  declare compatibility and tie-breaking rules, which is the general form of this pitch's
+  versioned schema identifiers.
+- **Hilt and Roslyn:** both pass information as compiled code. Hilt writes marker classes into a
+  well-known package (`hilt_aggregated_deps`) for the app's processor to find on the classpath.
+  Roslyn generators read attributes on referenced assemblies. Both depend on a generator being able
+  to inspect compiled dependencies, which Swift build plugins can't.
+- **Go:** `go generate` isn't part of the build. Generated code is committed, and Google's Wire, a
+  dependency injection generator for Go, works that way. It is the committed-manifest approach,
+  adopted across the whole ecosystem.
+- **Rollup and Vite:** a bundler sees the whole program by design. Plugins attach `meta` to modules
+  for other plugins to read, namespaced by plugin name purely by convention. That is the
+  producer-identity model this pitch moved away from.
+
+The systems that key metadata by **format**, Bazel and Gradle, are the ones that handle forks,
+shared conventions and versioning. The systems that key it by **producer**, Cargo and Rollup's
+convention, handle none of them.
+
+### Generators that build on each other
+
+How an ecosystem lets one generator build on another depends on whether the second one needs the
+first one's files, its names, or its types.
+
+1. **A shared naming library.** protoc plugins share `protogen`, and GraphQL Code Generator's
+   plugins share a naming function. This is the usual answer for names, and it works best when
+   every naming input is in the shared input.
+2. **A shared parsed model.** protoc doesn't pass one plugin's output to another. Every plugin
+   receives the same `CodeGeneratorRequest` of parsed descriptors. In Bazel, `proto_library`
+   publishes a descriptor set through `ProtoInfo`, and each language's rules generate from that.
+3. **Compiling in rounds.** javac runs annotation processors in rounds: generated sources are
+   compiled, and processors run again on the new types. A processor learns another's names from
+   real types, and defers what it can't resolve yet. Dagger refers to AutoValue's generated classes
+   this way. KSP has the same multiple-round model. This is the most robust model for names, and it
+   relies on the compiler being in the loop.
+4. **Lazy references in a task graph.** Gradle wires one task's output as another's input through a
+   provider resolved later, and works out the dependency from that wiring. Bazel rules consume
+   their dependencies' providers. This solves ordering and paths, and it is what this pitch's index
+   gives SwiftPM.
+5. **Insertion points.** protoc lets a plugin insert code into another plugin's output at marked
+   points, and plugins run in command-line order. Maven orders plugin executions within a phase by
+   declaration. Both depend on order, which this pitch avoids.
+6. **Isolation.** Roslyn's source generators can't see each other's output. Swift macros see syntax,
+   not other expansions or types. See *Alternatives considered*.
+
+Build plugins never see compiled types, so rounds (pattern 3) are out of reach for SwiftPM. This
+pitch supplies pattern 4, which every task-graph system has and SwiftPM lacks. It also makes a
+published result possible alongside pattern 1, rather than in place of it.
