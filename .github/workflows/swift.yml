@@ -7,9 +7,9 @@ on:
     branches: [ main ]
 
 # The version literals below are **deliberate**, not a duplicated pin. `.swift-version` names the toolchain
-# swift-wire is developed against (6.4.1 today); these jobs are a *regression check* that the package still
+# swift-wire is developed against (6.4.4 today); these jobs are a *regression check* that the package still
 # builds on every released Swift it supports. The package is tools-version 6.3 and its swift-syntax floor
-# is the 603 line, so 6.3.3 stays in the matrix as the floor with 6.4.1 beside it. Bumping `.swift-version`
+# is the 603 line, so 6.3.3 stays in the matrix as the floor with 6.4.4 beside it. Bumping `.swift-version`
 # must not touch them — the floor moves only when support for a Swift is dropped, and a new release is
 # added when it ships. (Downstream packages such as wire-mvc are genuinely 6.4-only; this one is not.)
 #
@@ -29,10 +29,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        swift-version: ["6.3.3", "6.4.1"]
+        swift-version: ["6.3.3", "6.4.4"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -69,12 +69,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        swift-version: ["6.3.3", "6.4.1"]
+        swift-version: ["6.3.3", "6.4.4"]
     # macos-26 rather than macos-15: the 6.4 toolchain pairs with the Xcode 27 SDK, and the older image's
     # SDK is the mismatch wire-configuration already hit (apple/swift-configuration#178).
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -88,10 +88,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        swift-version: ["6.3.3", "6.4.1"]
+        swift-version: ["6.3.3", "6.4.4"]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -106,10 +106,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        swift-version: ["6.3.3", "6.4.1"]
+        swift-version: ["6.3.3", "6.4.4"]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -124,10 +124,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        swift-version: ["6.3.3", "6.4.1"]
+        swift-version: ["6.3.3", "6.4.4"]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -141,10 +141,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        swift-version: ["6.3.3", "6.4.1"]
+        swift-version: ["6.3.3", "6.4.4"]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -161,10 +161,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        swift-version: ["6.3.3", "6.4.1"]
+        swift-version: ["6.3.3", "6.4.4"]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -183,10 +183,10 @@ jobs:
     # documentation, not shipped code: nothing a consumer builds depends on it.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
-          swift-version: "6.4.1"
+          swift-version: "6.4.4"
       - name: Build documentation, failing on any warning
         # The catalog's articles reference symbols by name, so a renamed or removed macro breaks a
         # link rather than a build — silently, and only for a reader. `--warnings-as-errors` is what
@@ -198,10 +198,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        swift-version: ["6.3.3", "6.4.1"]
+        swift-version: ["6.3.3", "6.4.4"]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -218,7 +218,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        swift-version: ["6.3.3", "6.4.1"]
+        swift-version: ["6.3.3", "6.4.4"]
         # Every major the declared range admits (floor + ceiling = 603..<605), on every supported
         # compiler. SPM resolves to the newest major on its own, so without this the floor major is never
         # actually built; the aligned pairs (603 on 6.3, 604 on 6.4) are what a real adopter gets, and the
@@ -226,7 +226,7 @@ jobs:
         swift-syntax-major: ["603", "604"]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -261,14 +261,14 @@ jobs:
           - swift-version: "6.3.3"
             sdk-url: https://download.swift.org/swift-6.3.3-release/static-sdk/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
             sdk-checksum: 87c3eaf908e67c0e13a84367119e12273cec1d2cd3d81f7d74bb36722d6b607b
-          - swift-version: "6.4.1"
-            sdk-url: https://download.swift.org/swift-6.4.1-release/static-sdk/swift-6.4.1-RELEASE/swift-6.4.1-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
-            sdk-checksum: cef5592d7430ed3c5ae1ddda479849c6f5252bd94a5723db1559f984caf38a7c
+          - swift-version: "6.4.4"
+            sdk-url: https://download.swift.org/swift-6.4.4-release/static-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+            sdk-checksum: 3360d7f1266fa76c74dd5ab91faab000486d536b3fcebea7166e36580c398e2c
     runs-on: ubuntu-24.04
     container:
       image: swift:${{ matrix.swift-version }}-noble
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Static Linux SDK
         run: swift sdk install ${{ matrix.sdk-url }} --checksum ${{ matrix.sdk-checksum }}
       - name: Cross-compile for ARM64 Linux
@@ -278,7 +278,7 @@ jobs:
     name: SwiftLint 0.63.2
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install SwiftLint
         # Pin the same SwiftLint the BuildAndTest job's `analyze` step
         # uses, so CI matches a modern local install. The prebuilt Linux
@@ -296,10 +296,10 @@ jobs:
     # two formatters that disagree would leave no formatting that passes.
     strategy:
       matrix:
-        swift-version: ["6.4.1"]
+        swift-version: ["6.4.4"]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -315,10 +315,10 @@ jobs:
     # One toolchain: coverage is a measurement of the suite, not a compatibility check.
     strategy:
       matrix:
-        swift-version: ["6.4.1"]
+        swift-version: ["6.4.4"]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: swift-wire/setup-swift@v1
         with:
           swift-version: ${{ matrix.swift-version }}
@@ -343,14 +343,14 @@ jobs:
             -ignore-filename-regex=".build|Tests" \
             > coverage.lcov
       - name: Upload coverage
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           files: coverage.lcov
           fail_ci_if_error: true
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       - name: Upload test results
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         if: always()
         with:
           files: test-results.xml
@@ -363,7 +363,7 @@ jobs:
     name: Licence headers
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # Pure git and shell, so this gate needs no toolchain and answers in seconds. It is a
       # separate job rather than a step on an existing one because a missing header is not a
       # build error: nothing else in the toolchain looks, so without this the omission is silent.
@@ -374,7 +374,7 @@ jobs:
     name: Specifications
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # `openspec/specs/` states what the code does, one requirement at a time, each ending with the
       # test that measures it; `openspec/changes/` holds the spec deltas of proposals not yet
       # implemented. Three checks keep that honest, and none needs a toolchain. The OpenSpec
